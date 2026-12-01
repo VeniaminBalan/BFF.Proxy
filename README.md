@@ -127,12 +127,33 @@ The Data Protection key ring decrypts the session cookie, the OIDC state and the
 
 | Setting | Effect |
 |---|---|
-| *(Redis configured, nothing else)* | Keys are stored in Redis under `BffDataProtection-Keys:{client}`, shared by all instances and kept across restarts. They are **not** encrypted, so whoever can read Redis can still decrypt the tickets; the BFF logs a warning about this in Production. |
+| *(Redis configured, nothing else)* | Keys are stored in Redis under `BffDataProtection-Keys:{client}`, shared by all instances and kept across restarts. They are **not** encrypted, so whoever can read Redis can still decrypt the tickets. Outside Development the BFF **refuses to start** in this setup (see `RequireKeyEncryption`). |
 | `DataProtection:KeysPath` | Keys are stored in this directory instead (mount a shared volume when running several instances). Keeps them out of Redis. |
-| `DataProtection:CertificatePath` (+ `DataProtection:CertificatePassword`) | A PFX used to encrypt the keys at rest, wherever they are stored. Recommended for production. |
+| `DataProtection:CertificatePath` (+ `DataProtection:CertificatePassword`) | A PFX used to encrypt the keys at rest, wherever they are stored. Required outside Development when Redis is used. |
+| `DataProtection:RequireKeyEncryption` | Default **`true`**. When Redis is used, startup fails outside Development unless `DataProtection:CertificatePath` is set. This also applies with `KeysPath`. Set it to `false` to opt out; the BFF then only logs a warning (Production) about unencrypted keys in Redis. |
+
+**Upgrading:** this check is on by default. A Production (or Staging) deployment that uses Redis
+without `DataProtection:CertificatePath` fails at startup with "DataProtection:RequireKeyEncryption
+is on, but …". Mount a PFX and set `DataProtection__CertificatePath` (and
+`DataProtection__CertificatePassword`), or set `DataProtection__RequireKeyEncryption=false` to keep
+the old behavior.
 
 Without Redis and without `KeysPath`, keys use the ASP.NET Core default location, which in a
 container is lost on restart (every user is logged out).
+
+**Treat Redis as a credential store.** Reading it yields the session tickets (and, with the default
+setup, the keys that decrypt them). Being able to write to it is worse: an attacker could plant a
+key in the key ring and forge sessions. Encrypting the keys with a certificate protects them from
+being read but doesn't stop that. So in production:
+- require a password and TLS on the Redis connection,
+- keep Redis on a private network, and
+- prefer `DataProtection:KeysPath` (a volume only the BFF can write) if other services share that
+  Redis.
+
+`Redis:RequireSecureConnection=true` makes startup fail outside Development unless
+`ConnectionStrings:Redis` has a `password` and `ssl=true`, e.g.
+`redis.internal:6380,password=…,ssl=true,abortConnect=false`. Even with the flag off, an insecure
+connection logs a warning outside Development.
 
 ### Proactive token refresh
 
@@ -166,15 +187,111 @@ navigation to follow Keycloak's end-session redirects), so it also accepts the t
 `csrfToken` form field, and checks it even when no session cookie arrives. Logout deletes the
 `bff-csrf` cookie, so the next session gets a new token.
 
+Only `POST`/`PUT`/`PATCH`/`DELETE` are checked. `SameSite=Lax` still sends the session cookie on a
+cross-site top-level `GET`, so **backend `GET` endpoints must not change state**. That is the
+backend's responsibility; the BFF doesn't try to guess which `GET`s are safe.
+
+#### Session-bound tokens (`Csrf:BindToSession`)
+
+The default double-submit cookie has two weaknesses:
+- A sibling subdomain is the same *site*, so it can set a `bff-csrf` cookie for the parent domain
+  with a value it knows.
+- A cookie planted before login is reused for the session.
+
+`Csrf:BindToSession=true` (default `false`) switches to a synchronizer token:
+- The token is generated at sign-in and stored in the server-side session ticket
+  (`AuthenticationProperties.Items`, encrypted in Redis). Every login gets a new one, and an org
+  switch keeps it.
+- Sessions created before the flag was turned on get a token on their next request.
+- Authenticated requests are checked against the **session's** token. Cookies are ignored, so a
+  planted one is useless.
+- The cookie becomes `__Host-bff-csrf` outside Development (host-only, `Secure`, `Path=/`), so a
+  subdomain can't set it. A leftover `bff-csrf` cookie is deleted. The cookie is still needed for
+  one case: a logout form posted after the session already expired, which is checked by matching
+  the cookie against the form field, as before.
+
+The SPA side is unchanged: it still reads `csrfToken` from `/bff/me`. Right after the flag is turned
+on, an SPA holding a token from before gets one `403` until it re-reads `/bff/me`.
+
+### Proxied requests and responses
+
 Cookies are never forwarded to the proxied API: YARP strips the `Cookie` header (the session cookie
 is a BFF credential, not an API one) and replaces any client-sent `Authorization` header with the
-session's access token.
+session's access token. `X-Forwarded-*` are set by YARP. **Every other request header is forwarded
+exactly as the client sent it**, so backends must trust only the Bearer token, never headers like
+`X-User-Id` or `X-Roles`.
+
+The backend's response headers reach the browser on the BFF's own origin. With
+`ReverseProxy:RestrictResponseHeaders=true` (default `false`), the BFF strips these from proxied
+responses:
+
+| Header | Why |
+|---|---|
+| `Set-Cookie` | A backend could overwrite the BFF's session or CSRF cookie (session fixation). |
+| `Access-Control-*` | The BFF owns CORS. A backend reflecting any origin would otherwise bypass `Cors:AllowedOrigins`. |
+| `Clear-Site-Data` | A backend could wipe the BFF's cookies (forced logout). |
+| `Server`, `X-Powered-By`, `X-AspNet-Version`, `X-AspNetMvc-Version` | Fingerprinting. |
+
+Headers the BFF itself sets on the same response (its CORS headers, a fresh CSRF cookie, a renewed
+session cookie) are kept. `ReverseProxy:AdditionalBlockedResponseHeaders` adds more names to strip;
+a trailing `*` matches a prefix (`["X-Internal-*"]`).
 
 ### CORS
 
 Only origins listed in `Cors:AllowedOrigins` (the SPA's own origin) are allowed, and
 `AllowCredentials()` is required so the session cookie can flow on cross-port requests in local
 dev (the SPA and BFF run on different ports).
+
+Every listed origin can read `/bff/me` (claims and the CSRF token) and call the API as the user, so
+each one must be exactly one trusted `https` origin. Outside Development, the BFF logs a warning for
+each entry that:
+- isn't an absolute `https` URL,
+- has a path, query or trailing `/` (it would never match a browser's `Origin`),
+- is `localhost` or a loopback address, or
+- contains `*`.
+
+`Cors:StrictOriginValidation=true` turns those warnings into a startup failure.
+
+`Cors:AllowedMethods` and `Cors:AllowedHeaders` (empty = any, the default) narrow the policy, e.g.
+`["GET","POST","PUT","DELETE"]` and `["Content-Type","X-CSRF-Token"]`.
+
+### Security headers (CSP, clickjacking)
+
+The BFF stops tokens from being stolen, but script running in the SPA (an XSS) can still call
+`/bff/me` and `/api/**` with the user's session while the page is open. A Content Security Policy is
+the main defense against that. `SecurityHeaders:Enabled=true` (default `false`) adds these headers
+to every response that doesn't already carry them, including the SPA's own files:
+
+| Key | Default | Header |
+|---|---|---|
+| `SecurityHeaders:ContentSecurityPolicy` | see below | `Content-Security-Policy` |
+| `SecurityHeaders:ContentSecurityPolicyReportOnly` | `false` | sends the CSP as `Content-Security-Policy-Report-Only` instead |
+| `SecurityHeaders:FrameOptions` | `DENY` | `X-Frame-Options` |
+| `SecurityHeaders:ContentTypeOptions` | `nosniff` | `X-Content-Type-Options` |
+| `SecurityHeaders:ReferrerPolicy` | `strict-origin-when-cross-origin` | `Referrer-Policy` |
+| `SecurityHeaders:CrossOriginOpenerPolicy` | `same-origin` | `Cross-Origin-Opener-Policy` |
+| `SecurityHeaders:PermissionsPolicy` | empty | `Permissions-Policy` |
+
+An empty value means that header isn't sent. The default CSP is:
+
+```
+default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self';
+connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self' {keycloak} {allowedOrigins}; frame-ancestors 'none'
+```
+
+- `{keycloak}` and `{allowedOrigins}` are replaced at startup with the origin of
+  `Keycloak:auth-server-url` and the origins in `Cors:AllowedOrigins`. `form-action` needs them
+  because Chrome applies it to every redirect after the logout form POST
+  (`/bff/logout` → Keycloak → `redirectUri`).
+- `style-src 'unsafe-inline'` is there because many SPA frameworks inject inline styles. Remove it
+  if yours doesn't.
+- Inline `<script>` blocks and scripts from CDNs are blocked. Put the extra sources in the policy,
+  or roll out with `ContentSecurityPolicyReportOnly=true` (add a `report-uri`/`report-to` directive)
+  and watch the browser console first.
+- `frame-ancestors 'none'` and `X-Frame-Options: DENY` stop other sites from framing the app. To
+  allow embedding, change `frame-ancestors` and set `FrameOptions` to empty.
+- A proxied backend that sends its own `Content-Security-Policy` (e.g. Swagger UI under `/api`)
+  keeps it.
 
 ### Running behind a reverse proxy (forwarded headers)
 
@@ -236,6 +353,25 @@ environment:
 
 Requests with any other `Host` get a `400`. The BFF logs a startup warning in Production while
 `AllowedHosts` is still `*`.
+
+### Production hardening flags
+
+These protections can change how an existing deployment behaves, so each is **off by default**,
+except `DataProtection:RequireKeyEncryption`, which is **on**. Outside Development, every one left
+off (or misconfigured) logs a startup warning. The strict checks fail startup instead, outside
+Development only. Turn them on once your SPA and backend are ready:
+
+| Flag | What it does | Section |
+|---|---|---|
+| `SecurityHeaders:Enabled` | CSP, `X-Frame-Options`, `nosniff`, `Referrer-Policy`, COOP | Security headers |
+| `Csrf:BindToSession` | Session-bound CSRF token, `__Host-bff-csrf` cookie | CSRF protection |
+| `ReverseProxy:RestrictResponseHeaders` | Strip backend `Set-Cookie`, `Access-Control-*`, `Clear-Site-Data`, fingerprinting headers | Proxied requests and responses |
+| `Cors:StrictOriginValidation` | Startup fails on a non-https, localhost, wildcard or path-carrying origin | CORS |
+| `Redis:RequireSecureConnection` | Startup fails unless the Redis connection has a password and `ssl=true` | Data Protection keys |
+| `DataProtection:RequireKeyEncryption` (**on by default**) | Startup fails (with Redis) unless `DataProtection:CertificatePath` is set | Data Protection keys |
+
+`samples/custom-config-override/appsettings.Production.json` shows a config with the first four
+turned on.
 
 ### Optionally serving the SPA from the same origin
 
@@ -350,6 +486,9 @@ fallback is for local dev / single-instance use only - it does not share session
 instances, and back-channel logout only removes the session from the instance that handled the
 logout callback. Anything that needs to run more than one BFF instance, or rely on back-channel
 logout working regardless of which instance a user's session lives on, should configure Redis.
+
+In production, use a Redis with a password and TLS (see "Data Protection keys" and
+`Redis:RequireSecureConnection`).
 
 ### 3. Configuration
 
@@ -469,8 +608,8 @@ every session ticket and has no password); use `docker compose exec redis redis-
 
 | Category | What it runs | Needs |
 |---|---|---|
-| `Unit` | Redirect validation, CSRF comparison, `RedisTicketStore` encryption and sid index | nothing |
-| `Integration` | The real app in-process (`WebApplicationFactory`) against a fake Keycloak and backend (WireMock): login/logout, CSRF, proxy transforms, token refresh, back-channel logout with forged tokens, org switching, Production cookie/HSTS/host rules, and every `samples/` layout (same-origin SPA, multi-SPA mounts, split-origin CORS, baked-in `appsettings.Production.json`) built from the samples' real files | nothing |
+| `Unit` | Redirect validation, CSRF comparison, `RedisTicketStore` encryption and sid index, CSP placeholder resolution, blocked-response-header matching, startup checks (CORS origins, Redis connection string) | nothing |
+| `Integration` | The real app in-process (`WebApplicationFactory`) against a fake Keycloak and backend (WireMock): login/logout, CSRF (double-submit and session-bound), proxy transforms and response-header restriction, security headers, token refresh, back-channel logout with forged tokens, org switching, Production cookie/HSTS/host rules, strict startup checks, and every `samples/` layout (same-origin SPA, multi-SPA mounts, split-origin CORS, baked-in `appsettings.Production.json`) built from the samples' real files | nothing |
 | `Keycloak` | End to end against a real Phase Two Keycloak (Testcontainers, realm from `BFF.Proxy.Tests/Keycloak/bff-test-realm.json`): browserless login, refresh, silent SSO, RP and back-channel logout, organizations | Docker |
 
 ```bash
@@ -499,6 +638,11 @@ test realm and user. Tests that need the admin API or the container's known orgs
 | Behind a reverse proxy, OIDC redirects use `http://` or the wrong host; `Secure` cookies are not set | Forwarded headers not enabled, or the proxy's IP/network is not in `KnownProxies`/`KnownNetworks` (headers from untrusted sources are silently ignored) | Set `ForwardedHeaders:Enabled=true` and list the proxy - see "Running behind a reverse proxy". |
 | Browser request to `/api/...` gets a 307 to the API's own `https://` address, then 401 | The API redirects to HTTPS because the BFF forwarded `X-Forwarded-Proto: http` (or the API has no forwarded-headers support) | Enable forwarded headers on the BFF and the API, or enforce HTTPS at the proxy edge and drop `UseHttpsRedirection()` from the API. |
 | Silent login falls back to the login button | `login_required` = no SSO session (see the first row); the reason is logged as `Bff.Proxy.OidcRemoteFailure` | Read the logged `error`; do not assume the org picker is at fault. |
+| After `SecurityHeaders:Enabled=true` the SPA is blank or the console shows "Refused to execute/load …" | The CSP blocks inline scripts, CDN scripts/fonts, or calls to another origin | Move inline scripts into files, or add the sources to `SecurityHeaders:ContentSecurityPolicy`. Use `ContentSecurityPolicyReportOnly=true` to find every violation first. |
+| Logout form does nothing / console shows a `form-action` violation | A logout `redirectUri` origin (or Keycloak) is missing from `form-action` | Keep `{keycloak} {allowedOrigins}` in the policy, and list the SPA origin in `Cors:AllowedOrigins`. |
+| `403 Missing or invalid CSRF token` right after turning on `Csrf:BindToSession` | The SPA still holds the token from before | The SPA re-reads `csrfToken` from `/bff/me` (on load, or on a `403`). |
+| Startup fails with "`Cors:StrictOriginValidation` is on, but …" / "`Redis:RequireSecureConnection` is on, but …" | A strict hardening flag found a weak setting | Fix the named setting, or turn the flag off. Development is never checked. |
+| After upgrading, startup fails with "`DataProtection:RequireKeyEncryption` is on, but …" | Redis is used without a Data Protection certificate; this check is on by default | Set `DataProtection:CertificatePath` (+ password) to a PFX, or opt out with `DataProtection:RequireKeyEncryption=false`. See "Data Protection keys". |
 
 Note: with .NET 9+ the OIDC handler automatically uses Pushed Authorization Requests when the
 provider advertises a PAR endpoint (the auth redirect then carries only `request_uri=`). That is

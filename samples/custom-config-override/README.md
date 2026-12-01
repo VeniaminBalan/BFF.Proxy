@@ -5,6 +5,18 @@ destinations) into a downstream image, instead of setting every value via `Secti
 environment variables at `docker run` time. Handy when you build one image per deployment target
 and want its non-secret config to travel with the image.
 
+It also turns on the opt-in hardening flags that don't need extra infrastructure:
+- `SecurityHeaders:Enabled` (CSP and clickjacking headers)
+- `Csrf:BindToSession`
+- `ReverseProxy:RestrictResponseHeaders`
+- `Cors:StrictOriginValidation`, so every origin must be a bare `https` origin.
+
+See the README's "Production hardening flags". `Redis:RequireSecureConnection` stays off because
+this sample has no TLS Redis, so the plain local Redis below only logs a warning.
+`DataProtection:RequireKeyEncryption` is on by default, so in Production with Redis the BFF needs a
+Data Protection certificate. The `docker run` below mounts one; to try the sample without one,
+replace the three `DataProtection`/volume lines with `-e DataProtection__RequireKeyEncryption=false`.
+
 Secrets (`Keycloak__credentials__secret`, the Redis connection string, ...) are **not** included
 in `appsettings.Production.json` here - keep those as runtime environment variables/orchestrator
 secrets regardless of this pattern.
@@ -26,6 +38,9 @@ docker run --rm -p 8080:8080 \
   -e Keycloak__auth-server-url=http://host.docker.internal:7080 \
   -e Keycloak__resource=<your client id> \
   -e Keycloak__credentials__secret=<your client secret> \
+  -v "$(pwd)/dp-cert.pfx:/certs/dp-cert.pfx:ro" \
+  -e DataProtection__CertificatePath=/certs/dp-cert.pfx \
+  -e DataProtection__CertificatePassword=<pfx password> \
   bff-proxy-prod-config:local
 ```
 

@@ -131,6 +131,25 @@ token only gets populated once `/bff/me` has been called at least once - in prac
 the auth hook (step 4) must run before any mutating call, which it does because it's called at
 the app root.
 
+Treat the token as belonging to the current session, not as a constant. With the BFF's
+`Csrf:BindToSession` turned on, every login gets a new token, so re-read `/bff/me` after login. On a
+`403` from a mutating call, refetch `/bff/me` once and retry. A full-page login redirect already
+reloads the app, which covers the common case.
+
+### Content Security Policy
+
+If the BFF serves your SPA (same origin) with `SecurityHeaders:Enabled`, the default CSP only
+allows the BFF's own origin:
+- No inline `<script>` blocks or `onclick=` handlers. Vite, CRA and Angular production builds emit
+  external script files, so they usually work as-is.
+- No scripts, fonts or API calls to other origins unless the policy lists them (`script-src`,
+  `font-src`, `connect-src`).
+- The app can't be shown in an `<iframe>` on another site.
+
+Roll out with `SecurityHeaders:ContentSecurityPolicyReportOnly=true` and check the browser console
+for violations before enforcing. In a split-origin setup, the CSP that protects the SPA comes from
+whatever serves the SPA (nginx, CDN), not from the BFF.
+
 ## 4. The auth hook (`src/hooks/useAuth.ts`)
 
 This is the only place that talks to `/bff/me`, `/bff/login`, `/bff/logout`, `/bff/orgs`, and

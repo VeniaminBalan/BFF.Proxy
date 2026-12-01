@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Net.Http.Json;
 using System.Security.Claims;
+using Bff.Proxy.Csrf;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authentication.Cookies;
 using Microsoft.AspNetCore.Builder;
@@ -16,13 +17,29 @@ public sealed record TestSession(
     string? AccessToken,
     string? RefreshToken,
     DateTimeOffset ExpiresAt,
-    string? Org = null);
+    string? Org = null,
+    bool WithoutSessionCsrfToken = false);
 
 // Test-only shortcut past the Keycloak login page: signs in through the app's real cookie handler and
 // ticket store, with whatever tokens/claims the test wants. Registered only by BffFactory.
 public sealed class TestSignInStartupFilter : IStartupFilter
 {
     public const string Path = "/__test/signin";
+
+    // Marks a sign-in whose ticket should look like one created before Csrf:BindToSession was switched on.
+    public const string WithoutSessionCsrfTokenItem = "__test.without-session-csrf";
+
+    // Runs after the app's OnSigningIn (which adds the session CSRF token) and strips the token again when asked.
+    public static void StripSessionCsrfTokenWhenAsked(CookieAuthenticationOptions options)
+    {
+        var appSigningIn = options.Events.OnSigningIn;
+        options.Events.OnSigningIn = async context =>
+        {
+            await appSigningIn(context);
+            if (context.Properties.Items.Remove(WithoutSessionCsrfTokenItem))
+                context.Properties.Items.Remove(CsrfConstants.SessionItemKey);
+        };
+    }
 
     public Action<IApplicationBuilder> Configure(Action<IApplicationBuilder> next) => app =>
     {
@@ -58,6 +75,8 @@ public sealed class TestSignInStartupFilter : IStartupFilter
 
             var properties = new AuthenticationProperties();
             properties.StoreTokens(tokens);
+            if (session.WithoutSessionCsrfToken)
+                properties.Items[WithoutSessionCsrfTokenItem] = "true";
 
             await context.SignInAsync(
                 CookieAuthenticationDefaults.AuthenticationScheme,

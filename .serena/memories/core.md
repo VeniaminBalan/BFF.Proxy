@@ -10,13 +10,14 @@ Keycloak (Phase Two orgs) backend-for-frontend: owns OIDC code flow, keeps token
   - `Endpoints/<Name>Endpoint.cs` — one `/bff/*` endpoint each.
   - `Csrf/` — double-submit token: cookie middleware, validation middleware, `RequireCsrfFormToken()` metadata.
   - `RedisTicketStore.cs` (encrypted tickets + `bff-sid:{sid}` index for back-channel logout), `RedirectUriValidator.cs`, `KeycloakOptions.cs`, `ForwardedHeadersExtensions.cs`, `HealthChecks.cs`.
+  - Opt-in hardening: `SecurityHeaders.cs` (CSP/clickjacking middleware), `ProxyResponseHeaders.cs` (YARP response-header restriction), `SecurityStartupChecks.cs` (strict checks + warnings for Redis/DP/CORS and flags left off). Session-bound CSRF (`Csrf:BindToSession`) lives in `Csrf/`.
 - `BFF.Proxy.Tests/` — NUnit; details in `mem:testing`.
 - `samples/` — downstream images (static SPA, multi-SPA, split-origin, config override); integration tests build from these real files.
 - Docs: `README.md` (design doc, endpoints table, troubleshooting), `BFF_CLIENT_SETUP.md` (React SPA wiring).
 
 ## Invariants (do not break)
 - Namespaces differ: app code `Bff.Proxy[.Csrf|.Endpoints]`; `Extensions.cs`, tests use `BFF.Proxy[...]`.
-- Middleware order in `Program.cs`: configured forwarded headers first → HSTS (prod) → default endpoints → static files (excluded for `/bff`, `/api`, `/health`, `/alive`) → routing → CORS → authN → authZ → CSRF cookie → CSRF validation → endpoints → reverse proxy → SPA mounts → SPA fallback.
+- Middleware order in `Program.cs`: configured forwarded headers first → HSTS (prod) → `UseSecurityHeaders` (no-op unless `SecurityHeaders:Enabled`) → default endpoints → static files (excluded for `/bff`, `/api`, `/health`, `/alive`) → routing → CORS → authN → authZ → CSRF cookie → CSRF validation → endpoints → reverse proxy → SPA mounts → SPA fallback.
 - Never request `offline_access` (Keycloak ≥26.1 drops the SSO session); scopes are `openid profile` only.
 - `/bff/me` and `/bff/login` are `AllowAnonymous` + manual `IsAuthenticated` check; `RequireAuthorization` would 302 to Keycloak instead of 401.
 - Session state is scoped per Keycloak client id (`Keycloak:resource`): DP app name `Bff.Proxy:{client}`, Redis `BffSessionCache:{client}:` / `BffDataProtection-Keys:{client}`, dev cookie `bff-session-{client}`; prod cookie `__Host-bff-session`.

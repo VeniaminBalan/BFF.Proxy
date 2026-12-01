@@ -2,6 +2,7 @@ using Bff.Proxy.Csrf;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authentication.Cookies;
 using Microsoft.AspNetCore.Authentication.OpenIdConnect;
+using Microsoft.Extensions.Options;
 
 namespace Bff.Proxy.Endpoints;
 
@@ -13,7 +14,11 @@ public static class LogoutEndpoint
         // reachable with a plain link, and SameSite=Lax still sends the cookie on top-level GET navigations).
         // The SPA submits a <form> (a navigation, so the browser follows the Keycloak end-session redirects)
         // with the "csrfToken" and optional "redirectUri" fields; see BFF_CLIENT_SETUP.md.
-        app.MapPost("/bff/logout", async (HttpContext context, RedirectUriValidator redirectValidator) =>
+        app.MapPost("/bff/logout", async (
+                HttpContext context,
+                RedirectUriValidator redirectValidator,
+                IOptions<CsrfOptions> csrfOptions,
+                IHostEnvironment environment) =>
             {
                 string? redirectUri = context.Request.Query["redirectUri"];
                 if (context.Request.HasFormContentType)
@@ -29,7 +34,13 @@ public static class LogoutEndpoint
                     return RedirectUriValidator.RejectedRedirect();
 
                 // The next session gets a fresh CSRF token instead of reusing this one.
-                context.Response.Cookies.Delete(CsrfConstants.CookieName, new CookieOptions { Path = "/" });
+                // Browsers ignore a __Host- cookie (even an expired one) unless it is Secure.
+                var csrfCookieName = CsrfConstants.ActiveCookieName(csrfOptions.Value.BindToSession, environment);
+                context.Response.Cookies.Delete(csrfCookieName, new CookieOptions
+                {
+                    Path = "/",
+                    Secure = csrfCookieName == CsrfConstants.HostCookieName
+                });
 
                 return Results.SignOut(
                     new AuthenticationProperties { RedirectUri = safeRedirectUri },

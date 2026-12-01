@@ -58,6 +58,9 @@ if (cacheMode == SessionCacheMode.InMemory)
     }
 }
 
+// Insecure Redis, invalid CORS origins and each opt-in hardening flag left off (everywhere except Development).
+SecurityStartupChecks.LogWarnings(app.Configuration, app.Environment, app.Logger);
+
 if (app.Environment.IsProduction())
 {
     // AllowedHosts=* accepts any Host header, and the OIDC redirect_uri (and, with ForwardedHeaders:TrustHost,
@@ -83,6 +86,9 @@ if (app.Environment.IsProduction())
     // the request is seen as HTTPS). Never in Development: browsers would pin localhost to HTTPS.
     app.UseHsts();
 }
+
+// Before the static files, so the SPA's own files get the CSP and clickjacking headers too (no-op unless enabled).
+app.UseSecurityHeaders();
 
 app.MapDefaultEndpoints();
 

@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Net.Http.Headers;
 using System.Security.Cryptography.X509Certificates;
 using System.Text.Json;
+using Bff.Proxy.Csrf;
 using Bff.Proxy.Endpoints;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authentication.Cookies;
@@ -46,6 +47,15 @@ public static class BffServiceCollectionExtensions
         if (string.IsNullOrWhiteSpace(instanceId))
             throw new InvalidOperationException("Keycloak:resource must be configured.");
 
+        // Before ConnectionMultiplexer.ConnectAsync below, so an insecure Redis connection is refused, not opened.
+        SecurityStartupChecks.ThrowIfStrictChecksFail(builder.Configuration, builder.Environment);
+
+        builder.Services.AddOptions<SecurityHeadersOptions>()
+            .Bind(builder.Configuration.GetSection(SecurityHeadersOptions.SectionName));
+        builder.Services.AddOptions<CsrfOptions>()
+            .Bind(builder.Configuration.GetSection(CsrfOptions.SectionName));
+        var bindCsrfToSession = builder.Configuration.GetValue<bool>($"{CsrfOptions.SectionName}:BindToSession");
+
         var dataProtection = builder.Services.AddDataProtection().SetApplicationName($"Bff.Proxy:{instanceId}");
 
         var redisConnectionString = builder.Configuration.GetConnectionString("Redis");
@@ -63,14 +73,24 @@ public static class BffServiceCollectionExtensions
         });
 
         var allowedOrigins = builder.Configuration.GetSection("Cors:AllowedOrigins").Get<string[]>() ?? [];
+        var allowedMethods = builder.Configuration.GetSection("Cors:AllowedMethods").Get<string[]>() ?? [];
+        var allowedHeaders = builder.Configuration.GetSection("Cors:AllowedHeaders").Get<string[]>() ?? [];
         builder.Services.AddCors(options =>
         {
             options.AddPolicy("BffClient", policy =>
             {
-                policy.WithOrigins(allowedOrigins)
-                    .AllowAnyHeader()
-                    .AllowAnyMethod()
-                    .AllowCredentials();
+                policy.WithOrigins(allowedOrigins).AllowCredentials();
+
+                // Empty = any, which is what every existing deployment relies on; set them to narrow the policy.
+                if (allowedMethods.Length > 0)
+                    policy.WithMethods(allowedMethods);
+                else
+                    policy.AllowAnyMethod();
+
+                if (allowedHeaders.Length > 0)
+                    policy.WithHeaders(allowedHeaders);
+                else
+                    policy.AllowAnyHeader();
             });
         });
 
@@ -123,75 +143,27 @@ public static class BffServiceCollectionExtensions
         builder.Services.AddOptions<CookieAuthenticationOptions>(CookieAuthenticationDefaults.AuthenticationScheme)
             .Configure<ITicketStore>((options, ticketStore) => options.SessionStore = ticketStore);
 
-        // Proactively refresh the access token on every request once it's within 60s of expiry,
-        // instead of letting it expire and forwarding a stale Bearer token to the backend.
         builder.Services.AddOptions<CookieAuthenticationOptions>(CookieAuthenticationDefaults.AuthenticationScheme)
             .Configure<IHttpClientFactory, IOptions<KeycloakOptions>>((options, httpClientFactory, keycloakOptions) =>
             {
+                if (bindCsrfToSession)
+                {
+                    // A new login arrives with fresh properties, so it always gets a new token. The org switch
+                    // re-signs in with the session's own properties and keeps the token the SPA already holds.
+                    options.Events.OnSigningIn = context =>
+                    {
+                        context.Properties.Items.TryAdd(CsrfConstants.SessionItemKey, CsrfConstants.NewToken());
+                        return Task.CompletedTask;
+                    };
+                }
+
                 options.Events.OnValidatePrincipal = async context =>
                 {
-                    var expiresAtValue = context.Properties.GetTokenValue("expires_at");
-                    if (string.IsNullOrEmpty(expiresAtValue))
-                        return;
+                    // First, and on every request: the refresh step below returns early in most cases.
+                    if (bindCsrfToSession)
+                        EnsureSessionCsrfToken(context);
 
-                    if (!DateTimeOffset.TryParse(
-                            expiresAtValue,
-                            CultureInfo.InvariantCulture,
-                            DateTimeStyles.RoundtripKind,
-                            out var expiresAt))
-                        return;
-
-                    if (expiresAt - DateTimeOffset.UtcNow > TimeSpan.FromSeconds(60))
-                        return; // still valid, nothing to do
-
-                    var refreshToken = context.Properties.GetTokenValue("refresh_token");
-                    if (string.IsNullOrEmpty(refreshToken))
-                    {
-                        context.RejectPrincipal();
-                        await context.HttpContext.SignOutAsync(CookieAuthenticationDefaults.AuthenticationScheme);
-                        return;
-                    }
-
-                    var tokenEndpoint = $"{keycloakOptions.Value.Authority}/protocol/openid-connect/token";
-                    var client = httpClientFactory.CreateClient("KeycloakClient");
-
-                    var tokenParams = new Dictionary<string, string>
-                    {
-                        ["grant_type"] = "refresh_token",
-                        ["client_id"] = keycloakOptions.Value.Resource,
-                        ["client_secret"] = keycloakOptions.Value.Credentials.Secret,
-                        ["refresh_token"] = refreshToken
-                    };
-
-                    // Note: concurrent requests arriving while the token is near expiry can each
-                    // trigger a refresh; Keycloak tolerates this unless refresh token rotation is
-                    // configured to be strictly single-use.
-                    var response = await client.PostAsync(tokenEndpoint, new FormUrlEncodedContent(tokenParams));
-                    if (!response.IsSuccessStatusCode)
-                    {
-                        context.RejectPrincipal();
-                        await context.HttpContext.SignOutAsync(CookieAuthenticationDefaults.AuthenticationScheme);
-                        return;
-                    }
-
-                    var json = await response.Content.ReadAsStringAsync();
-                    using var doc = JsonDocument.Parse(json);
-                    var root = doc.RootElement;
-                    var newAccessToken = root.GetProperty("access_token").GetString()!;
-                    var newRefreshToken = root.TryGetProperty("refresh_token", out var refreshTokenElement)
-                        ? refreshTokenElement.GetString()
-                        : refreshToken;
-                    var expiresIn = root.TryGetProperty("expires_in", out var expiresInElement)
-                        ? expiresInElement.GetInt32()
-                        : 300;
-
-                    context.Properties.UpdateTokenValue("access_token", newAccessToken);
-                    context.Properties.UpdateTokenValue("refresh_token", newRefreshToken ?? refreshToken);
-                    context.Properties.UpdateTokenValue(
-                        "expires_at",
-                        DateTimeOffset.UtcNow.AddSeconds(expiresIn).ToString("o", CultureInfo.InvariantCulture));
-
-                    context.ShouldRenew = true;
+                    await RefreshAccessTokenIfExpiringAsync(context, httpClientFactory, keycloakOptions.Value);
                 };
             });
 
@@ -315,6 +287,13 @@ public static class BffServiceCollectionExtensions
             }
         };
 
+        // Backend response headers are passed to the browser as-is unless this is on (opt-in: a backend might rely on
+        // setting its own cookies today).
+        var blockedResponseHeaders = builder.Configuration.GetValue<bool>("ReverseProxy:RestrictResponseHeaders")
+            ? new BlockedResponseHeaders(
+                builder.Configuration.GetSection("ReverseProxy:AdditionalBlockedResponseHeaders").Get<string[]>())
+            : null;
+
         builder.Services.AddReverseProxy()
             .LoadFromMemory(routes, clusters)
             .AddTransforms(builderContext =>
@@ -333,9 +312,89 @@ public static class BffServiceCollectionExtensions
                         ? null
                         : new AuthenticationHeaderValue("Bearer", accessToken);
                 });
+
+                if (blockedResponseHeaders is not null)
+                    builderContext.AddResponseHeaderRestriction(blockedResponseHeaders);
             });
 
         return cacheMode;
+    }
+
+    // Sessions created before Csrf:BindToSession was switched on have no token yet. Add one and renew, so the ticket
+    // is stored with it and every later request sees the same value.
+    private static void EnsureSessionCsrfToken(CookieValidatePrincipalContext context)
+    {
+        if (context.Properties.Items.TryAdd(CsrfConstants.SessionItemKey, CsrfConstants.NewToken()))
+            context.ShouldRenew = true;
+    }
+
+    // Proactively refresh the access token on every request once it's within 60s of expiry,
+    // instead of letting it expire and forwarding a stale Bearer token to the backend.
+    private static async Task RefreshAccessTokenIfExpiringAsync(
+        CookieValidatePrincipalContext context, IHttpClientFactory httpClientFactory, KeycloakOptions keycloakOptions)
+    {
+        var expiresAtValue = context.Properties.GetTokenValue("expires_at");
+        if (string.IsNullOrEmpty(expiresAtValue))
+            return;
+
+        if (!DateTimeOffset.TryParse(
+                expiresAtValue,
+                CultureInfo.InvariantCulture,
+                DateTimeStyles.RoundtripKind,
+                out var expiresAt))
+            return;
+
+        if (expiresAt - DateTimeOffset.UtcNow > TimeSpan.FromSeconds(60))
+            return; // still valid, nothing to do
+
+        var refreshToken = context.Properties.GetTokenValue("refresh_token");
+        if (string.IsNullOrEmpty(refreshToken))
+        {
+            context.RejectPrincipal();
+            await context.HttpContext.SignOutAsync(CookieAuthenticationDefaults.AuthenticationScheme);
+            return;
+        }
+
+        var tokenEndpoint = $"{keycloakOptions.Authority}/protocol/openid-connect/token";
+        var client = httpClientFactory.CreateClient("KeycloakClient");
+
+        var tokenParams = new Dictionary<string, string>
+        {
+            ["grant_type"] = "refresh_token",
+            ["client_id"] = keycloakOptions.Resource,
+            ["client_secret"] = keycloakOptions.Credentials.Secret,
+            ["refresh_token"] = refreshToken
+        };
+
+        // Note: concurrent requests arriving while the token is near expiry can each
+        // trigger a refresh; Keycloak tolerates this unless refresh token rotation is
+        // configured to be strictly single-use.
+        var response = await client.PostAsync(tokenEndpoint, new FormUrlEncodedContent(tokenParams));
+        if (!response.IsSuccessStatusCode)
+        {
+            context.RejectPrincipal();
+            await context.HttpContext.SignOutAsync(CookieAuthenticationDefaults.AuthenticationScheme);
+            return;
+        }
+
+        var json = await response.Content.ReadAsStringAsync();
+        using var doc = JsonDocument.Parse(json);
+        var root = doc.RootElement;
+        var newAccessToken = root.GetProperty("access_token").GetString()!;
+        var newRefreshToken = root.TryGetProperty("refresh_token", out var refreshTokenElement)
+            ? refreshTokenElement.GetString()
+            : refreshToken;
+        var expiresIn = root.TryGetProperty("expires_in", out var expiresInElement)
+            ? expiresInElement.GetInt32()
+            : 300;
+
+        context.Properties.UpdateTokenValue("access_token", newAccessToken);
+        context.Properties.UpdateTokenValue("refresh_token", newRefreshToken ?? refreshToken);
+        context.Properties.UpdateTokenValue(
+            "expires_at",
+            DateTimeOffset.UtcNow.AddSeconds(expiresIn).ToString("o", CultureInfo.InvariantCulture));
+
+        context.ShouldRenew = true;
     }
 
     // Where the Data Protection key ring lives and how it is protected at rest. The keys decrypt the session
