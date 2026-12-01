@@ -45,6 +45,15 @@ backend with the Bearer token attached (YARP). It ships as a Docker image that d
 - Comments explain why (security, Keycloak quirks, ordering), not what.
 - Document user-visible behavior and config in `README.md`.
 
+## Delegation
+
+- Hand non-trivial C# work to the `dotnet` agent (`.claude/agents/dotnet.md`): new features, endpoints, middleware or options,
+  refactors across files, package changes, and fixing failing builds or tests. Give it the goal, the relevant files or symbols,
+  and any constraints; relay its report (changes, test results, what it didn't verify).
+- Do small, local edits yourself (a few lines in one file, a comment, a config value), as well as docs, `.vscode`, workflows
+  and Docker files.
+- If you are the `dotnet` agent, ignore this section and do the work.
+
 ## Serena
 
 Serena MCP is set up for this repo with the C# language server.
