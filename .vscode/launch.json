@@ -1,0 +1,59 @@
+{
+  // Reference: https://code.visualstudio.com/docs/debugtest/debugging-configuration
+  //            https://code.visualstudio.com/docs/csharp/debugger-settings
+  //
+  // The "BFF.Proxy" configs read Properties/launchSettings.json (via launchSettingsProfile), so the
+  // URLs and ASPNETCORE_ENVIRONMENT come from there. Only "Project" profiles are supported, and only
+  // environmentVariables, applicationUrl and commandLineArgs are read; values set here win.
+  // C# Dev Kit users can also press F5 with no config selected, or use Solution Explorer > Debug.
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "name": "BFF.Proxy (http)",
+      "type": "coreclr",
+      "request": "launch",
+      "preLaunchTask": "build",
+      "program": "${workspaceFolder}/BFF.Proxy/bin/Debug/net10.0/BFF.Proxy.dll",
+      "cwd": "${workspaceFolder}/BFF.Proxy",
+      "launchSettingsProfile": "http",
+      "console": "integratedTerminal",
+      "stopAtEntry": false,
+      "presentation": { "group": "1-run", "order": 1 }
+    },
+    {
+      // Needs a trusted ASP.NET Core dev cert: run `dotnet dev-certs https --trust` once.
+      "name": "BFF.Proxy (https)",
+      "type": "coreclr",
+      "request": "launch",
+      "preLaunchTask": "build",
+      "program": "${workspaceFolder}/BFF.Proxy/bin/Debug/net10.0/BFF.Proxy.dll",
+      "cwd": "${workspaceFolder}/BFF.Proxy",
+      "launchSettingsProfile": "https",
+      "console": "integratedTerminal",
+      "stopAtEntry": false,
+      "presentation": { "group": "1-run", "order": 2 }
+    },
+    {
+      // Same as "http", but steps into framework / NuGet code (e.g. the OIDC handler, YARP).
+      "name": "BFF.Proxy (http, step into libraries)",
+      "type": "coreclr",
+      "request": "launch",
+      "preLaunchTask": "build",
+      "program": "${workspaceFolder}/BFF.Proxy/bin/Debug/net10.0/BFF.Proxy.dll",
+      "cwd": "${workspaceFolder}/BFF.Proxy",
+      "launchSettingsProfile": "http",
+      "console": "integratedTerminal",
+      "justMyCode": false,
+      "suppressJITOptimizations": true,
+      "symbolOptions": { "searchMicrosoftSymbolServer": true, "searchNuGetOrgSymbolServer": true },
+      "presentation": { "group": "2-advanced", "order": 1 }
+    },
+    {
+      // Attach to a running process, e.g. one started by the "watch" task.
+      "name": "Attach to process",
+      "type": "coreclr",
+      "request": "attach",
+      "presentation": { "group": "2-advanced", "order": 2 }
+    }
+  ]
+}

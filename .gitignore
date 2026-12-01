@@ -1,7 +1,10 @@
 # Created by https://www.toptal.com/developers/gitignore/api/dotnetcore,visualstudio,visualstudiocode,rider,csharp
 # Edit at https://www.toptal.com/developers/gitignore?templates=dotnetcore,visualstudio,visualstudiocode,rider,csharp
 
-.serena
+# Serena: version project.yml and memories/ (per Serena docs); keep the cache and local overrides out
+.serena/cache/
+.serena/project.local.yml
+CLAUDE.local.md
 *.idea
 appsettings.Development.json
 .env

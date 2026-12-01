@@ -1,5 +1,8 @@
 # BFF Proxy
 
+[![Build & tests](https://github.com/VeniaminBalan/BFF.Proxy/actions/workflows/build.yml/badge.svg?branch=main)](https://github.com/VeniaminBalan/BFF.Proxy/actions/workflows/build.yml?query=branch%3Amain)
+[![Publish Docker image](https://github.com/VeniaminBalan/BFF.Proxy/actions/workflows/docker-publish.yml/badge.svg)](https://github.com/VeniaminBalan/BFF.Proxy/actions/workflows/docker-publish.yml)
+
 ## What problem this solves
 
 A public, browser-hosted SPA can't hold a [Keycloak](https://www.keycloak.org/) client secret, and

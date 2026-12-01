@@ -1,0 +1,89 @@
+{
+  "version": "2.0.0",
+  "tasks": [
+    {
+      "label": "build",
+      "type": "process",
+      "command": "dotnet",
+      "args": [
+        "build",
+        "${workspaceFolder}/BFF.Proxy.slnx",
+        "/property:GenerateFullPaths=true",
+        "/consoleloggerparameters:NoSummary"
+      ],
+      "group": { "kind": "build", "isDefault": true },
+      "problemMatcher": "$msCompile"
+    },
+    {
+      "label": "test",
+      "type": "process",
+      "command": "dotnet",
+      "args": [
+        "test",
+        "${workspaceFolder}/BFF.Proxy.slnx",
+        "/property:GenerateFullPaths=true"
+      ],
+      "group": { "kind": "test", "isDefault": true },
+      "problemMatcher": "$msCompile"
+    },
+    {
+      "label": "test (skip Keycloak)",
+      "detail": "Skips the tests that start a real Keycloak container via Testcontainers (no Docker needed).",
+      "type": "process",
+      "command": "dotnet",
+      "args": [
+        "test",
+        "${workspaceFolder}/BFF.Proxy.slnx",
+        "--filter",
+        "TestCategory!=Keycloak",
+        "/property:GenerateFullPaths=true"
+      ],
+      "group": "test",
+      "problemMatcher": "$msCompile"
+    },
+    {
+      "label": "watch",
+      "type": "process",
+      "command": "dotnet",
+      "args": [
+        "watch",
+        "run",
+        "--project",
+        "${workspaceFolder}/BFF.Proxy/BFF.Proxy.csproj",
+        "--launch-profile",
+        "http"
+      ],
+      "isBackground": true,
+      "problemMatcher": "$msCompile"
+    },
+    {
+      "label": "docker: build image",
+      "detail": "Builds the bff-proxy image from the repo root (the Dockerfile needs Directory.Packages.props).",
+      "type": "process",
+      "command": "docker",
+      "args": [
+        "build",
+        "-t",
+        "bff-proxy",
+        "-f",
+        "BFF.Proxy/Dockerfile",
+        "."
+      ],
+      "options": { "cwd": "${workspaceFolder}" },
+      "problemMatcher": []
+    },
+    {
+      "label": "docker: compose up",
+      "detail": "BFF + Redis on http://localhost:8080; needs .env (copy .env.example).",
+      "type": "process",
+      "command": "docker",
+      "args": [
+        "compose",
+        "up",
+        "--build"
+      ],
+      "options": { "cwd": "${workspaceFolder}" },
+      "problemMatcher": []
+    }
+  ]
+}
