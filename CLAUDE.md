@@ -53,6 +53,8 @@ backend with the Bearer token attached (YARP). It ships as a Docker image that d
 - Do small, local edits yourself (a few lines in one file, a comment, a config value), as well as docs, `.vscode`, workflows
   and Docker files.
 - If you are the `dotnet` agent, ignore this section and do the work.
+- Before finishing a change to auth, session, cookies, CSRF, redirects or the proxy, run the `bff-security-check` skill
+  (`.claude/skills/bff-security-check/`). It maps each security rule to its code and guarding tests.
 
 ## Serena
 

@@ -42,6 +42,8 @@ for Keycloak (Phase Two) built on cookie + OpenID Connect auth and YARP, with NU
    `--filter "FullyQualifiedName~<Class>"` while iterating, then run the full filtered suite.
 3. Run `dotnet test BFF.Proxy.slnx` (needs Docker) only when the change touches the OIDC, session, refresh, logout or
    organization flows and `docker info` succeeds. Otherwise say it was not run.
+4. If the change touches auth, session, cookies, CSRF, redirects, the YARP proxy, `/bff/*` endpoints, `Program.cs`
+   middleware order or Data Protection/Redis, run the `bff-security-check` skill and include its rule table in your report.
 
 The shell is PowerShell on Windows (Git Bash is also available). Quote `--filter` values. Don't convert line endings:
 git stores LF and the working copy is CRLF.
