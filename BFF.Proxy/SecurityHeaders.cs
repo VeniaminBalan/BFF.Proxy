@@ -3,7 +3,8 @@ using Microsoft.Extensions.Options;
 
 namespace Bff.Proxy;
 
-// "SecurityHeaders" config section. An empty value means "don't send that header".
+// "SecurityHeaders" config section. On by default (the CSP is the main limit on what an XSS in the SPA can do with
+// the session); Enabled=false opts out entirely, and an empty value means "don't send that header".
 public sealed class SecurityHeadersOptions
 {
     public const string SectionName = "SecurityHeaders";
@@ -16,7 +17,7 @@ public sealed class SecurityHeadersOptions
         "font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'self'; " +
         "form-action 'self' {keycloak} {allowedOrigins}; frame-ancestors 'none'";
 
-    public bool Enabled { get; set; }
+    public bool Enabled { get; set; } = true;
     public string? ContentSecurityPolicy { get; set; } = DefaultContentSecurityPolicy;
     public bool ContentSecurityPolicyReportOnly { get; set; }
     public string? FrameOptions { get; set; } = "DENY";
@@ -117,7 +118,7 @@ public sealed partial class SecurityHeadersMiddleware
 
 public static class SecurityHeadersExtensions
 {
-    // A no-op when SecurityHeaders:Enabled is off, so existing deployments see no new headers.
+    // A no-op when SecurityHeaders:Enabled is set to false (the opt-out for apps the default policy breaks).
     public static IApplicationBuilder UseSecurityHeaders(this IApplicationBuilder app)
     {
         var options = app.ApplicationServices.GetRequiredService<IOptions<SecurityHeadersOptions>>().Value;

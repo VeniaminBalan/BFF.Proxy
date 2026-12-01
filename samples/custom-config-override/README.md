@@ -5,8 +5,10 @@ destinations) into a downstream image, instead of setting every value via `Secti
 environment variables at `docker run` time. Handy when you build one image per deployment target
 and want its non-secret config to travel with the image.
 
-It also turns on the opt-in hardening flags that don't need extra infrastructure:
-- `SecurityHeaders:Enabled` (CSP and clickjacking headers)
+It also turns on the opt-in hardening flags that don't need extra infrastructure. The CSP and
+clickjacking headers (`SecurityHeaders:Enabled`) are already on by default and are listed only for
+clarity:
+- `SecurityHeaders:Enabled`
 - `Csrf:BindToSession`
 - `ReverseProxy:RestrictResponseHeaders`
 - `Cors:StrictOriginValidation`, so every origin must be a bare `https` origin.

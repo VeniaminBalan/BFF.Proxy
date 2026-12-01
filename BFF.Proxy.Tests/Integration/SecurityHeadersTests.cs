@@ -16,8 +16,13 @@ internal static class ResponseHeaders
 
 public class SecurityHeadersDisabledTests : BffIntegrationTest
 {
+    protected override IReadOnlyDictionary<string, string?> Settings => new Dictionary<string, string?>
+    {
+        ["SecurityHeaders:Enabled"] = "false"
+    };
+
     [Test]
-    public async Task No_security_headers_are_sent_by_default()
+    public async Task No_security_headers_are_sent_when_opted_out()
     {
         using var response = await AnonymousClient().Http.GetAsync("/bff/me");
 
@@ -30,13 +35,9 @@ public class SecurityHeadersDisabledTests : BffIntegrationTest
     }
 }
 
+// No settings: the headers are on by default.
 public class SecurityHeadersTests : BffIntegrationTest
 {
-    protected override IReadOnlyDictionary<string, string?> Settings => new Dictionary<string, string?>
-    {
-        ["SecurityHeaders:Enabled"] = "true"
-    };
-
     protected override string CreateContentRoot() =>
         DisposeAfterFixture(SampleLayout.Create())
             .WriteFile("wwwroot/index.html", "<!doctype html><title>spa</title><script src=\"/app.js\"></script>")

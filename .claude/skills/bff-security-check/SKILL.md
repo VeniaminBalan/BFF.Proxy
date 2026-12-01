@@ -44,16 +44,16 @@ Repo-specific checklist; complements the generic `/security-review`. Report only
 | 10 | Tickets encrypted with Data Protection before storage; undecryptable tickets mean "no session" | `RedisTicketStore.cs` | `RedisTicketStoreTests.Tokens_are_encrypted_at_rest`, `RedisTicketStoreTests.Ticket_protected_with_another_key_ring_is_treated_as_no_session` |
 | 11 | `/bff`, `/api`, `/health`, `/alive` are never served from wwwroot or the SPA fallback | `UseWhen` around `UseStaticFiles` in `Program.cs`, `Extensions.MapStaticSpaMounts`/`MapSpaFallback` | `MultiSpaSampleTests.Wwwroot_folder_named_*`, `SameOriginSpaSampleTests.Reserved_prefixes_are_never_answered_with_the_spa_shell`, `SameOriginSpaSampleTests.Anonymous_api_call_is_challenged_not_served_the_spa_shell` |
 | 12 | Missing/empty `Keycloak:*` or `ReverseProxy:BackendAddress` fails startup. Outside Development, the strict flags `Redis:RequireSecureConnection`, `DataProtection:RequireKeyEncryption` (on by default) and `Cors:StrictOriginValidation` fail startup (before Redis is connected); with them off, only warnings | `AddBffServicesAsync`, `SecurityStartupChecks.cs` | `StartupValidationTests` (all), `KeycloakOptionsTests`, `SecurityStartupChecksTests` |
-| 13 | With `SecurityHeaders:Enabled`, every response (BFF endpoints, static files, SPA fallback) carries CSP / `X-Frame-Options` / `nosniff` / `Referrer-Policy` / COOP unless already set; placeholders resolve to the Keycloak and allowed origins; off by default | `SecurityHeaders.cs`, `app.UseSecurityHeaders()` in `Program.cs` | `SecurityHeadersTests`, `SecurityHeadersDisabledTests`, `CustomizedSecurityHeadersTests`, `EmptyContentSecurityPolicyTests`, `SecurityHeadersPolicyTests` |
+| 13 | Security headers are on by default (`SecurityHeaders:Enabled`, code default `true`): every response (BFF endpoints, static files, SPA fallback) carries CSP / `X-Frame-Options` / `nosniff` / `Referrer-Policy` / COOP unless already set; placeholders resolve to the Keycloak and allowed origins; `Enabled=false` or empty values opt out | `SecurityHeaders.cs`, `app.UseSecurityHeaders()` in `Program.cs` | `SecurityHeadersTests`, `SecurityHeadersDisabledTests`, `CustomizedSecurityHeadersTests`, `EmptyContentSecurityPolicyTests`, `SecurityHeadersPolicyTests` |
 
 ## Check by hand (no test guards these)
 
 - **Per-client session scoping** by `Keycloak:resource`: Data Protection `SetApplicationName("Bff.Proxy:{client}")`,
   Redis `BffSessionCache:{client}:` and `BffDataProtection-Keys:{client}`, dev cookie `bff-session-{client}` with
   `[^A-Za-z0-9_-]` replaced. Tests only assert the `bff-session-` prefix.
-- **Hardening flag defaults**: `SecurityHeaders:Enabled`, `Csrf:BindToSession`, `ReverseProxy:RestrictResponseHeaders`,
-  `Cors:StrictOriginValidation`, `Redis:RequireSecureConnection` stay off by default; `DataProtection:RequireKeyEncryption`
-  is on by default (code default `true` in `SecurityStartupChecks` and `true` in `appsettings.json`). Each disabled one still
+- **Hardening flag defaults**: `Csrf:BindToSession`, `ReverseProxy:RestrictResponseHeaders`,
+  `Cors:StrictOriginValidation`, `Redis:RequireSecureConnection` stay off by default; `SecurityHeaders:Enabled` and
+  `DataProtection:RequireKeyEncryption` are on by default (code default `true` and `true` in `appsettings.json`). Each disabled one still
   warns outside Development (`SecurityStartupChecks.LogWarnings`), and `appsettings.json` lists them with their defaults.
 - **Middleware order in `Program.cs`**: configured forwarded headers first; HSTS (Production); `UseSecurityHeaders`; static files behind the
   reserved-prefix `UseWhen`; `UseRouting` → `UseCors("BffClient")` → `UseAuthentication` → `UseAuthorization` →

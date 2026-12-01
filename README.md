@@ -259,11 +259,13 @@ each entry that:
 
 The BFF stops tokens from being stolen, but script running in the SPA (an XSS) can still call
 `/bff/me` and `/api/**` with the user's session while the page is open. A Content Security Policy is
-the main defense against that. `SecurityHeaders:Enabled=true` (default `false`) adds these headers
-to every response that doesn't already carry them, including the SPA's own files:
+the main defense against that. These headers are **on by default** (`SecurityHeaders:Enabled`,
+default `true`). The BFF adds them to every response that doesn't already carry them, including
+the SPA's own files, in every environment:
 
 | Key | Default | Header |
 |---|---|---|
+| `SecurityHeaders:Enabled` | `true` | master switch; `false` sends none of the headers below |
 | `SecurityHeaders:ContentSecurityPolicy` | see below | `Content-Security-Policy` |
 | `SecurityHeaders:ContentSecurityPolicyReportOnly` | `false` | sends the CSP as `Content-Security-Policy-Report-Only` instead |
 | `SecurityHeaders:FrameOptions` | `DENY` | `X-Frame-Options` |
@@ -292,6 +294,25 @@ connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self' {keyc
   allow embedding, change `frame-ancestors` and set `FrameOptions` to empty.
 - A proxied backend that sends its own `Content-Security-Policy` (e.g. Swagger UI under `/api`)
   keeps it.
+
+**Overriding.** Every value can be replaced with config or environment variables, from smallest to
+biggest change:
+
+```yaml
+environment:
+  # Replace the policy (keep the placeholders if you use the logout form)
+  SecurityHeaders__ContentSecurityPolicy: "default-src 'self'; script-src 'self' https://cdn.example.com; form-action 'self' {keycloak} {allowedOrigins}; frame-ancestors 'none'"
+  # Report violations instead of blocking them while you tune the policy
+  SecurityHeaders__ContentSecurityPolicyReportOnly: "true"
+  # Drop a single header: set it to empty
+  SecurityHeaders__FrameOptions: ""
+  # Turn all of them off (logs a warning outside Development)
+  SecurityHeaders__Enabled: "false"
+```
+
+**Upgrading:** an SPA served by the BFF now gets the CSP above. If it uses inline scripts, CDN
+assets or calls to other origins, it can break until you adjust the policy. Use report-only mode
+or opt out as shown.
 
 ### Running behind a reverse proxy (forwarded headers)
 
@@ -357,13 +378,13 @@ Requests with any other `Host` get a `400`. The BFF logs a startup warning in Pr
 ### Production hardening flags
 
 These protections can change how an existing deployment behaves, so each is **off by default**,
-except `DataProtection:RequireKeyEncryption`, which is **on**. Outside Development, every one left
-off (or misconfigured) logs a startup warning. The strict checks fail startup instead, outside
+except `SecurityHeaders:Enabled` and `DataProtection:RequireKeyEncryption`, which are **on**.
+Outside Development, every one left off (or misconfigured) logs a startup warning. The strict checks fail startup instead, outside
 Development only. Turn them on once your SPA and backend are ready:
 
 | Flag | What it does | Section |
 |---|---|---|
-| `SecurityHeaders:Enabled` | CSP, `X-Frame-Options`, `nosniff`, `Referrer-Policy`, COOP | Security headers |
+| `SecurityHeaders:Enabled` (**on by default**) | CSP, `X-Frame-Options`, `nosniff`, `Referrer-Policy`, COOP | Security headers |
 | `Csrf:BindToSession` | Session-bound CSRF token, `__Host-bff-csrf` cookie | CSRF protection |
 | `ReverseProxy:RestrictResponseHeaders` | Strip backend `Set-Cookie`, `Access-Control-*`, `Clear-Site-Data`, fingerprinting headers | Proxied requests and responses |
 | `Cors:StrictOriginValidation` | Startup fails on a non-https, localhost, wildcard or path-carrying origin | CORS |
@@ -638,7 +659,7 @@ test realm and user. Tests that need the admin API or the container's known orgs
 | Behind a reverse proxy, OIDC redirects use `http://` or the wrong host; `Secure` cookies are not set | Forwarded headers not enabled, or the proxy's IP/network is not in `KnownProxies`/`KnownNetworks` (headers from untrusted sources are silently ignored) | Set `ForwardedHeaders:Enabled=true` and list the proxy - see "Running behind a reverse proxy". |
 | Browser request to `/api/...` gets a 307 to the API's own `https://` address, then 401 | The API redirects to HTTPS because the BFF forwarded `X-Forwarded-Proto: http` (or the API has no forwarded-headers support) | Enable forwarded headers on the BFF and the API, or enforce HTTPS at the proxy edge and drop `UseHttpsRedirection()` from the API. |
 | Silent login falls back to the login button | `login_required` = no SSO session (see the first row); the reason is logged as `Bff.Proxy.OidcRemoteFailure` | Read the logged `error`; do not assume the org picker is at fault. |
-| After `SecurityHeaders:Enabled=true` the SPA is blank or the console shows "Refused to execute/load …" | The CSP blocks inline scripts, CDN scripts/fonts, or calls to another origin | Move inline scripts into files, or add the sources to `SecurityHeaders:ContentSecurityPolicy`. Use `ContentSecurityPolicyReportOnly=true` to find every violation first. |
+| After upgrading, the SPA served by the BFF is blank or the console shows "Refused to execute/load …" | The default CSP (security headers are on by default) blocks inline scripts, CDN scripts/fonts, or calls to another origin | Move inline scripts into files, or add the sources to `SecurityHeaders:ContentSecurityPolicy`. Use `ContentSecurityPolicyReportOnly=true` to find every violation first; `SecurityHeaders:Enabled=false` opts out. |
 | Logout form does nothing / console shows a `form-action` violation | A logout `redirectUri` origin (or Keycloak) is missing from `form-action` | Keep `{keycloak} {allowedOrigins}` in the policy, and list the SPA origin in `Cors:AllowedOrigins`. |
 | `403 Missing or invalid CSRF token` right after turning on `Csrf:BindToSession` | The SPA still holds the token from before | The SPA re-reads `csrfToken` from `/bff/me` (on load, or on a `403`). |
 | Startup fails with "`Cors:StrictOriginValidation` is on, but …" / "`Redis:RequireSecureConnection` is on, but …" | A strict hardening flag found a weak setting | Fix the named setting, or turn the flag off. Development is never checked. |

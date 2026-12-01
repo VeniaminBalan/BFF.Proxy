@@ -138,8 +138,8 @@ reloads the app, which covers the common case.
 
 ### Content Security Policy
 
-If the BFF serves your SPA (same origin) with `SecurityHeaders:Enabled`, the default CSP only
-allows the BFF's own origin:
+If the BFF serves your SPA (same origin), it sends a CSP by default (`SecurityHeaders:Enabled`
+defaults to `true`). The default policy only allows the BFF's own origin:
 - No inline `<script>` blocks or `onclick=` handlers. Vite, CRA and Angular production builds emit
   external script files, so they usually work as-is.
 - No scripts, fonts or API calls to other origins unless the policy lists them (`script-src`,

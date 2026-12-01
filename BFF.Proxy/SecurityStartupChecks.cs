@@ -127,10 +127,10 @@ public static class SecurityStartupChecks
                 invalid.Origin, invalid.Problem);
         }
 
-        if (!configuration.GetValue<bool>("SecurityHeaders:Enabled"))
+        if (!configuration.GetValue("SecurityHeaders:Enabled", defaultValue: true))
         {
             logger.LogWarning(
-                "SecurityHeaders:Enabled is off - no Content-Security-Policy or clickjacking protection is sent");
+                "SecurityHeaders:Enabled is set to false - no Content-Security-Policy or clickjacking protection is sent");
         }
 
         if (!configuration.GetValue<bool>("ReverseProxy:RestrictResponseHeaders"))

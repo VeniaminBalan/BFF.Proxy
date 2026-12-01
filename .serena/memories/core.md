@@ -17,7 +17,7 @@ Keycloak (Phase Two orgs) backend-for-frontend: owns OIDC code flow, keeps token
 
 ## Invariants (do not break)
 - Namespaces differ: app code `Bff.Proxy[.Csrf|.Endpoints]`; `Extensions.cs`, tests use `BFF.Proxy[...]`.
-- Middleware order in `Program.cs`: configured forwarded headers first → HSTS (prod) → `UseSecurityHeaders` (no-op unless `SecurityHeaders:Enabled`) → default endpoints → static files (excluded for `/bff`, `/api`, `/health`, `/alive`) → routing → CORS → authN → authZ → CSRF cookie → CSRF validation → endpoints → reverse proxy → SPA mounts → SPA fallback.
+- Middleware order in `Program.cs`: configured forwarded headers first → HSTS (prod) → `UseSecurityHeaders` (on by default; no-op when `SecurityHeaders:Enabled=false`) → default endpoints → static files (excluded for `/bff`, `/api`, `/health`, `/alive`) → routing → CORS → authN → authZ → CSRF cookie → CSRF validation → endpoints → reverse proxy → SPA mounts → SPA fallback.
 - Never request `offline_access` (Keycloak ≥26.1 drops the SSO session); scopes are `openid profile` only.
 - `/bff/me` and `/bff/login` are `AllowAnonymous` + manual `IsAuthenticated` check; `RequireAuthorization` would 302 to Keycloak instead of 401.
 - Session state is scoped per Keycloak client id (`Keycloak:resource`): DP app name `Bff.Proxy:{client}`, Redis `BffSessionCache:{client}:` / `BffDataProtection-Keys:{client}`, dev cookie `bff-session-{client}`; prod cookie `__Host-bff-session`.
