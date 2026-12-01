@@ -22,4 +22,11 @@
 **/secrets.dev.yaml
 **/values.dev.yaml
 LICENSE
-README.md
+**/*.md
+**/TestResults
+.env.example
+.github
+.claude
+.serena
+BFF.Proxy.Tests
+samples

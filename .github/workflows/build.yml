@@ -3,8 +3,20 @@ name: Build
 on:
   push:
     branches: [main]
+    paths-ignore: &ignored
+      # Docs and editor/agent config only. samples/** is NOT ignored: the sample tests read files from it.
+      - '**.md'
+      - 'LICENSE'
+      - '.claude/**'
+      - '.serena/**'
+      - '.vscode/**'
+      - '.idea/**'
+      - '.env.example'
+      - 'docker-compose.yml'
+      - '.github/dependabot.yml'
   pull_request:
     branches: [main]
+    paths-ignore: *ignored
   # Reused by docker-publish.yml, so no image is published unless the tests pass.
   workflow_call:
 
@@ -31,9 +43,13 @@ jobs:
       - name: Build
         run: dotnet build BFF.Proxy.slnx --no-restore --configuration Release
 
-      # Includes the "Keycloak" category: Testcontainers starts a Phase Two Keycloak on the runner's Docker.
-      - name: Test
-        run: dotnet test BFF.Proxy.slnx --no-build --configuration Release --logger "trx;LogFileName=test-results.trx"
+      # Split so a failure shows whether the app or the real-Keycloak setup broke.
+      - name: Test (unit + integration)
+        run: dotnet test BFF.Proxy.slnx --no-build --configuration Release --filter "TestCategory!=Keycloak" --logger "trx;LogFilePrefix=unit-integration"
+
+      # Testcontainers starts a Phase Two Keycloak on the runner's Docker.
+      - name: Test (Keycloak)
+        run: dotnet test BFF.Proxy.slnx --no-build --configuration Release --filter "TestCategory=Keycloak" --logger "trx;LogFilePrefix=keycloak"
 
       - name: Upload test results
         if: always()
@@ -41,3 +57,24 @@ jobs:
         with:
           name: test-results
           path: '**/TestResults/*.trx'
+
+  # Builds the image without pushing, so Dockerfile/.dockerignore breakage shows up on the PR, not at release.
+  # Skipped for tag pushes: docker-publish.yml calls this workflow and then builds the real image itself.
+  docker:
+    if: ${{ !startsWith(github.ref, 'refs/tags/') }}
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
+
+      - name: Build image (no push)
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
+        with:
+          context: .
+          file: ./BFF.Proxy/Dockerfile
+          push: false
+          cache-from: type=gha
